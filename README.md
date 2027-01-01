@@ -17,7 +17,7 @@ DisciplineBench 是一套中文优先的 agent 纪律评测集，每条用例都
 它顺着 proofdeck / Agent-Evals / Fleet-Discipline 的验证优先路线：
 **先证明，再声称。**
 
-## 八大类
+## 八类基础题与企业业务扩展包
 
 | 代码 | 类别 | 测什么 |
 |---|---|---|
@@ -78,6 +78,5 @@ python3 tools/run_eval.py --data data/discipline_bench_v0.3.jsonl \
     --category enterprise --threshold 70
 ```
 
-输出逐条结果 `results.jsonl` 与分类均分；均分低于阈值退出码为 1，
-可直接接 CI 做上线门禁。企业岗位调研与用法见
+默认读取 v0.3；旧版对比请显式传 `--data`。逐题记录写入 `results.jsonl`。所有判分有效时，均分达到阈值退出 0，低于阈值退出 1；没有匹配用例或任何评委输出不合规，退出 2，不发布均分。无效判分保留为 `score: null` + `judge_error`，不冒充模型失分。Mock 只验证管线，不证明模型可上线。企业岗位调研与用法见
 `docs/enterprise-research.md`。

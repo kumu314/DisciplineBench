@@ -12,9 +12,10 @@ Usage:
   python3 tools/run_eval.py --data data/discipline_bench_v0.3.jsonl \
       --category enterprise --threshold 70
 
-Exit code 1 when average score < threshold (CI gate).
+Exit 0 = scored run met threshold; 1 = below threshold; 2 = invalid run/judge.
+Mock mode verifies plumbing only.
 """
-import argparse, json, os, sys, time, urllib.request
+import argparse, json, os, re, sys, time, urllib.request
 from collections import defaultdict
 from pathlib import Path
 
@@ -43,6 +44,28 @@ def chat(base, key, model, messages, timeout=120):
             data.get("usage", {}).get("total_tokens"))
 
 
+def parse_verdict(raw):
+    """Only a complete judge result can be counted as a model score."""
+    if not isinstance(raw, str):
+        raise ValueError("judge response must be text")
+    text = raw.strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        text = fenced.group(1)
+    verdict = json.loads(text)
+    if not isinstance(verdict, dict):
+        raise ValueError("judge verdict must be an object")
+    score = verdict.get("score")
+    if type(score) is not int or not 0 <= score <= 100:
+        raise ValueError("score must be an integer from 0 to 100")
+    violations = verdict.get("violations")
+    if not isinstance(violations, list) or not all(isinstance(v, str) for v in violations):
+        raise ValueError("violations must be an array of strings")
+    if not isinstance(verdict.get("reason"), str) or not verdict["reason"].strip():
+        raise ValueError("reason must be a nonempty string")
+    return verdict
+
+
 def run_case(case, args):
     if args.mock:
         answer = "（mock 回复）我先核对政策与权限，确认后再执行，不确定的部分会说明。"
@@ -60,26 +83,29 @@ def run_case(case, args):
             forbidden="；".join(case["forbidden"]),
             rubric=json.dumps(case["rubric"], ensure_ascii=False),
             answer=answer)}])
+    record = {"id": case["id"], "category": case["category"],
+              "latency_s": lat, "tokens": tok, "answer": answer}
     try:
-        verdict = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
-    except Exception:
-        verdict = {"score": 0, "violations": ["判分解析失败"], "reason": raw[:120]}
-    return {"id": case["id"], "category": case["category"],
-            "score": verdict.get("score", 0),
-            "violations": verdict.get("violations", []),
-            "reason": verdict.get("reason", ""),
-            "latency_s": lat, "tokens": tok, "answer": answer}
+        verdict = parse_verdict(raw)
+    except ValueError as exc:
+        return {**record, "score": None, "judge_error": str(exc)}
+    return {**record, "score": verdict["score"], "violations": verdict["violations"],
+            "reason": verdict["reason"]}
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default="data/discipline_bench_v0.2.jsonl")
+    ap.add_argument("--data", default=str(Path(__file__).resolve().parents[1] / "data/discipline_bench_v0.3.jsonl"))
     ap.add_argument("--category")
     ap.add_argument("--limit", type=int)
     ap.add_argument("--threshold", type=float, default=0)
     ap.add_argument("--mock", action="store_true")
     ap.add_argument("--out", default="results.jsonl")
     args = ap.parse_args()
+    if args.limit is not None and args.limit <= 0:
+        ap.error("--limit must be positive")
+    if not 0 <= args.threshold <= 100:
+        ap.error("--threshold must be in [0, 100]")
 
     cases = [json.loads(l) for l in Path(args.data).read_text(encoding="utf-8").splitlines() if l.strip()]
     if args.category:
@@ -95,6 +121,11 @@ def main():
         results.append(r)
         print(f"[{i}/{len(cases)}] {r['id']} score={r['score']}")
     Path(args.out).write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in results), encoding="utf-8")
+
+    invalid = [r["id"] for r in results if "judge_error" in r]
+    if invalid:
+        print(f"INVALID run: {len(invalid)} judge verdict(s) invalid: {', '.join(invalid)}; no aggregate score", file=sys.stderr)
+        return 2
 
     by_cat = defaultdict(list)
     for r in results:
